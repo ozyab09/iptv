@@ -353,3 +353,64 @@ func TestFindFirstSegment(t *testing.T) {
 		})
 	}
 }
+
+func TestURLHasM3u8Path(t *testing.T) {
+	tests := []struct {
+		url  string
+		want bool
+	}{
+		{"http://host/video.m3u8", true},
+		{"http://host/video.m3u8?token=abc", true},
+		{"https://host/video.M3U8?token=abc#frag", true},
+		{"http://host/live?file=video.m3u8", false},
+		{"http://host/video.mp4", false},
+	}
+	for _, tc := range tests {
+		if got := urlHasM3u8Path(tc.url); got != tc.want {
+			t.Errorf("urlHasM3u8Path(%q) = %v, want %v", tc.url, got, tc.want)
+		}
+	}
+}
+
+func TestURLIsAliveHLSQueryParamDeadSegment(t *testing.T) {
+	// HLS manifest URL with token query param; manifest responds 200 but the
+	// first segment is dead. Must be reported dead — the plain probe must not
+	// accept the 2xx manifest after hlsProbe failed.
+	segSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer segSrv.Close()
+
+	manifest := "#EXTM3U\n#EXT-X-VERSION:3\n" + segSrv.URL + "/seg.ts\n"
+	mSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(manifest))
+	}))
+	defer mSrv.Close()
+
+	client := NewHTTPClient(false)
+	if URLIsAlive(context.Background(), client, mSrv.URL+"/video.m3u8?token=abc", time.Second) {
+		t.Error("expected false when HLS segment is dead despite 200 manifest")
+	}
+}
+
+func TestURLIsAliveHLSQueryParamAlive(t *testing.T) {
+	segSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeStreamOK(w)
+	}))
+	defer segSrv.Close()
+
+	manifest := "#EXTM3U\n#EXT-X-VERSION:3\n" + segSrv.URL + "/seg.ts\n"
+	mSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(manifest))
+	}))
+	defer mSrv.Close()
+
+	client := NewHTTPClient(false)
+	if !URLIsAlive(context.Background(), client, mSrv.URL+"/video.m3u8?token=abc", time.Second) {
+		t.Error("expected true when manifest and segment are alive")
+	}
+}
