@@ -11,12 +11,18 @@ import (
 	"time"
 )
 
+func writeStreamOK(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "video/mp2t")
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("stream-bytes"))
+}
+
 func TestURLIsAlive(t *testing.T) {
 	var fallbackCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/ok":
-			w.WriteHeader(http.StatusOK)
+			writeStreamOK(w)
 		case "/moved":
 			http.Redirect(w, r, "/ok", http.StatusFound)
 		case "/notfound":
@@ -27,12 +33,14 @@ func TestURLIsAlive(t *testing.T) {
 				return
 			}
 			fallbackCalls.Add(1)
+			w.Header().Set("Content-Type", "video/mp2t")
 			w.WriteHeader(http.StatusPartialContent)
+			w.Write([]byte("stream-bytes"))
 		case "/error":
 			w.WriteHeader(http.StatusInternalServerError)
 		case "/slow":
 			time.Sleep(200 * time.Millisecond)
-			w.WriteHeader(http.StatusOK)
+			writeStreamOK(w)
 		}
 	}))
 	defer srv.Close()
@@ -73,7 +81,7 @@ func TestProbeURLsConcurrentAndDedup(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		writeStreamOK(w)
 	}))
 	defer srv.Close()
 
@@ -98,13 +106,13 @@ func TestProbeURLsConcurrentAndDedup(t *testing.T) {
 	if !got["rtmp://x/y"] {
 		t.Error("expected non-HTTP URL treated as alive")
 	}
-	// 3 unique HTTP URLs (duplicate /a not re-probed, rtmp not probed):
-	// Initial pass: HEAD for /a, /b, /dead + GET fallback for /dead = 4 requests.
-	// Retry pass 1: HEAD + GET fallback for /dead = 2 requests.
-	// Retry pass 2: HEAD + GET fallback for /dead = 2 requests.
-	// Total: 8 requests.
-	if calls.Load() != 8 {
-		t.Errorf("expected 8 probe requests (4 initial + 2 retry passes × 2), got %d", calls.Load())
+	// 3 unique HTTP URLs (duplicate /a not re-probed, rtmp not probed).
+	// Both alive URLs may pass on HEAD (4 requests: HEAD for /a, /b, /dead +
+	// GET fallback for /dead) or fall back to GET when the HEAD response has
+	// no body (6 requests), plus two retry passes for /dead (2 × 2).
+	gotCalls := calls.Load()
+	if gotCalls < 8 || gotCalls > 10 {
+		t.Errorf("expected 8-10 probe requests (initial pass + 2 retry passes), got %d", gotCalls)
 	}
 }
 
@@ -115,7 +123,7 @@ func TestProbeCandidatesPassHeaders(t *testing.T) {
 		mu.Lock()
 		head[r.URL.Path] = struct{ ua, ref string }{r.Header.Get("User-Agent"), r.Header.Get("Referer")}
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		writeStreamOK(w)
 	}))
 	defer srv.Close()
 
@@ -159,7 +167,7 @@ func TestProbeProgressLine(t *testing.T) {
 func TestProbeCandidatesEmitsProgress(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(60 * time.Millisecond)
-		w.WriteHeader(http.StatusOK)
+		writeStreamOK(w)
 	}))
 	defer srv.Close()
 
@@ -224,6 +232,7 @@ func TestHLSProbeManifestDeadSegment(t *testing.T) {
 	var manifestCalled atomic.Bool
 	mSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		manifestCalled.Store(true)
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(manifest))
 	}))
@@ -249,10 +258,11 @@ func TestHLSProbeBothAlive(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called.Add(1)
 		if r.URL.Path == "/live.m3u8" {
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte("#EXTM3U\n#EXTINF:10,\n" + manifestURL + "/seg0.ts\n"))
 		} else if r.URL.Path == "/seg0.ts" {
-			w.WriteHeader(http.StatusOK)
+			writeStreamOK(w)
 		}
 	}))
 	defer srv.Close()
@@ -273,6 +283,7 @@ func TestHLSProbeNoSegments(t *testing.T) {
 	// Manifest has no .ts lines.
 	manifest := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(manifest))
 	}))
