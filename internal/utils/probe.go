@@ -128,24 +128,19 @@ type ProbeCandidate struct {
 // hlsManifestExtension matches .m3u8 files — HLS manifest playlists.
 const hlsManifestExtension = ".m3u8"
 
-// urlHasM3u8Path checks whether a URL path segment looks like an HLS manifest
-// (.m3u8 in the path or as a suffix). Unlike simple HasSuffix, this catches
-// URLs such as /m3u-stream/xxx/index.m3u8?
+// urlHasM3u8Path checks whether the URL path ends with .m3u8, including URLs
+// with query parameters such as .../index.m3u8?token=... . Token strings and
+// query values are not inspected, so `.m3u8` in a query parameter does not
+// classify an ordinary stream URL as an HLS manifest.
 func urlHasM3u8Path(u string) bool {
 	lower := strings.ToLower(u)
-	if strings.HasSuffix(lower, hlsManifestExtension) {
-		return true
+	if i := strings.Index(lower, "://"); i >= 0 {
+		lower = lower[i+3:]
 	}
-	// Also catch .../something.m3u8?... (query-param-ed m3u8 URLs)
-	if idx := strings.Index(lower, ".m3u8"); idx > 0 {
-		// Verify it's a path component, not inside query tokens
-		// A safe heuristic: make sure there's no 'http' before the match
-		remaining := lower[:idx]
-		if !strings.Contains(remaining, "http") || strings.LastIndex(remaining, ".m3u8") == idx {
-			return true
-		}
+	if q := strings.IndexAny(lower, "?#"); q >= 0 {
+		lower = lower[:q]
 	}
-	return false
+	return strings.HasSuffix(lower, hlsManifestExtension)
 }
 
 // URLIsAlive reports whether url responds to an availability check:
@@ -166,18 +161,11 @@ func URLIsAliveCandidate(ctx context.Context, client *http.Client, cand ProbeCan
 		return true
 	}
 
-	// HLS manifests: two-step probe — manifest + first segment.
-	if strings.HasSuffix(strings.ToLower(cand.URL), hlsManifestExtension) {
-		return hlsProbe(ctx, client, cand, timeout)
-	}
-
-	// If URL path looks like an HLS manifest even with query params, try HLS probe first.
+	// HLS manifests: two-step probe — manifest + first segment. The HLS result
+	// is authoritative: a manifest that responds 2xx must not be accepted via
+	// the plain probe when its segments are dead or missing.
 	if urlHasM3u8Path(cand.URL) {
-		if hlsProbe(ctx, client, cand, timeout) {
-			return true
-		}
-		// Fall through to regular probe — some servers serve m3u8 via a different
-		// path without .m3u8 suffix when probed differently.
+		return hlsProbe(ctx, client, cand, timeout)
 	}
 
 	// Standard probe for plain URLs: HEAD → GET+Range fallback.
